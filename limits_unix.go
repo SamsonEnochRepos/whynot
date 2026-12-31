@@ -147,8 +147,8 @@ func runLimitHelper(fdStr string) {
 		path = string(cfg.Shell)
 		err = syscall.Exec(path, args, cleanEnv)
 	}
-	// Name the file, as exec.Cmd does.
-	err = &os.PathError{Op: "fork/exec", Path: path, Err: err}
-	fmt.Fprintln(os.Stderr, err)
+	// Name the file, as exec.Cmd does. startCode gets the error as it is, because
+	// it would say 126 for an *os.PathError.
+	fmt.Fprintf(os.Stderr, "fork/exec %s: %v\n", path, err)
 	os.Exit(startCode(err))
 }
