@@ -6,6 +6,7 @@ import (
 )
 
 func TestShebangClue(t *testing.T) {
+	needsUnix(t, "programs that a #! line can name")
 	b := newBox(t)
 	b.write("i.py", "#!/opt/none/python3\nprint(1)\n")
 	b.write("my job.py", "#! /opt/none/python3 -u\nprint(1)\n")

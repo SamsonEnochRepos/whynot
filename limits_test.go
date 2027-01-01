@@ -138,6 +138,7 @@ func TestMacOSAddressSpaceUntested(t *testing.T) {
 }
 
 func TestChildHelperPreservesArgvEnvAndNoShebang(t *testing.T) {
+	needsUnix(t, "/bin/sh")
 	t.Parallel()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "check.sh")
@@ -164,6 +165,7 @@ func TestChildHelperPreservesArgvEnvAndNoShebang(t *testing.T) {
 // The limit helper names the file in its message, and keeps the exit code that
 // startCode gives the error.
 func TestReplayNamesTheFile(t *testing.T) {
+	needsUnix(t, "programs that a #! line can name")
 	t.Parallel()
 	b := newBox(t)
 	b.write("file", "not a directory\n")
