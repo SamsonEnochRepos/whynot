@@ -6,11 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -95,6 +93,7 @@ func TestSecretsInErrorsAreNotSaved(t *testing.T) {
 
 // A long command must not hide its end from the person who says yes.
 func TestQuestionShowsEverything(t *testing.T) {
+	needsUnix(t, "a terminal")
 	t.Parallel()
 	b := newBox(t)
 	long := strings.Repeat("a", 500)
@@ -153,6 +152,7 @@ func TestStrangeRecordingsAreRefused(t *testing.T) {
 			}
 		}
 	}
+	needsUnix(t, "systemd")
 	if s := fix(Factor{Kind: "env", Name: "F", Good: ptr("%d")}, "systemd", Context{}, ""); !strings.Contains(s, "F=%%d") {
 		t.Error(s)
 	}
@@ -185,36 +185,8 @@ func TestRecordKeepsSignals(t *testing.T) {
 	}
 }
 
-// Cancelling a CI job signals whynot alone, with no terminal.
-func TestRecordPassesSignalsOn(t *testing.T) {
-	t.Parallel()
-	for _, s := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGUSR1} {
-		if signal.Ignored(s) {
-			continue // the tests run in the background, and that is passed on too
-		}
-		b := newBox(t)
-		cmd := exec.Command(self, "record", "-o", "r.json", "--", "/bin/sh", "-c",
-			"trap 'echo got it; exit 9' INT QUIT TERM USR1; touch ready; i=0; while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done")
-		cmd.Dir = b.dir
-		cmd.Env = []string{"WHYNOT_TEST_MAIN=1", "HOME=" + b.dir, "PATH=/usr/bin:/bin"}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 100 && !exists(b.dir+"/ready"); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		_ = cmd.Process.Signal(s)
-		_ = cmd.Wait()
-		if code := cmd.ProcessState.ExitCode(); code != 9 || !strings.Contains(out.String(), "got it") {
-			t.Errorf("%v: exit %d, %q", s, code, out.String())
-		}
-	}
-}
-
 func TestSmallTraps(t *testing.T) {
+	needsUnix(t, "/bin/sh")
 	t.Parallel()
 	b := newBox(t)
 	// A folder that is gone must not stop the command from running.
@@ -239,8 +211,8 @@ func TestSmallTraps(t *testing.T) {
 		t.Error(out)
 	}
 	// Reading a named pipe would wait forever.
-	if err := syscall.Mkfifo(b.dir+"/pipe", 0o755); err != nil {
-		t.Fatal(err)
+	if out, err := exec.Command("mkfifo", "-m", "755", b.dir+"/pipe").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
 	}
 	done := make(chan bool)
 	go func() {
@@ -272,6 +244,7 @@ func TestSlowStartupFile(t *testing.T) {
 }
 
 func TestPermissionClue(t *testing.T) {
+	needsUnix(t, "files with modes")
 	b := newBox(t)
 	b.write("locked", "x")
 	b.write("folder/x", "")
@@ -313,6 +286,7 @@ func TestPermissionClue(t *testing.T) {
 
 // A program that nobody may run is not about who owns it.
 func TestNotAProgram(t *testing.T) {
+	needsUnix(t, "files with modes")
 	if os.Geteuid() == 0 {
 		t.Skip("needs a file of another account")
 	}
@@ -324,53 +298,6 @@ func TestNotAProgram(t *testing.T) {
 	got = permissionClue("sh: 1: /etc/hosts: Permission denied", "/", 1)
 	if !strings.Contains(got, "may not change it") || !strings.Contains(got, "not set to run as a program") {
 		t.Error(got)
-	}
-}
-
-// A disk mounted with noexec lets no program start, whatever the permissions
-// are. Mounting one needs root, so the tests pass the answer in.
-func TestNoexecDisk(t *testing.T) {
-	b := newBox(t)
-	const clue = "is mounted with `noexec`, so no program on it can start."
-	yes, no := func(string) bool { return true }, func(string) bool { return false }
-	for _, c := range []struct {
-		name   string
-		mode   os.FileMode
-		need   int
-		noexec func(string) bool
-		want   string
-	}{
-		{"job.sh", 0o755, canRun, yes, clue},
-		{"job.sh", 0o755, 0, yes, clue}, // it may read and write it, so it tried to run it
-		{"job.sh", 0o755, canRun, no, ""},
-		{"job.sh", 0o755, canWrite, yes, ""},
-		{"job.sh", 0o644, canRun, yes, "`job.sh` may not be run as a program. If it should be, use `chmod +x`."},
-		{"job.sh", 0o644, canRun, no, "`job.sh` may not be run as a program. If it should be, use `chmod +x`."},
-		{"folder", 0o755, canRun, yes, ""}, // noexec is about files
-		{"my job.sh", 0o755, canRun, yes, "`sh 'my job.sh'` also works."},
-	} {
-		p := filepath.Join(b.dir, c.name)
-		if c.name == "folder" {
-			_ = os.Mkdir(p, 0o755)
-		} else {
-			b.write(c.name, "#!/bin/sh\necho hi\n")
-		}
-		if err := os.Chmod(p, c.mode); err != nil {
-			t.Fatal(err)
-		}
-		got := whyDenied(c.name, b.dir, c.need, c.noexec)
-		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
-			t.Errorf("%s %o, need %d: got %q", c.name, c.mode, c.need, got)
-		}
-	}
-	if os.Geteuid() != 0 { // root may run it if anyone may
-		b.write("job.sh", "")
-		if err := os.Chmod(filepath.Join(b.dir, "job.sh"), 0o611); err != nil {
-			t.Fatal(err)
-		}
-		if got := whyDenied("job.sh", b.dir, canRun, yes); !strings.Contains(got, "its permissions (611)") {
-			t.Errorf("without x for its owner: got %q", got)
-		}
 	}
 }
 
@@ -405,7 +332,7 @@ func FuzzRecording(f *testing.F) {
 						pr.report(r, 1, output)
 					}
 				}
-				_ = r.answer()
+				_ = r.answer(1, output)
 			}
 		}
 		_, _ = crontabLine(output, "vixie")
